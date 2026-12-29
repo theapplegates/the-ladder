@@ -1,0 +1,66 @@
+---
+/**
+ * Renders one responsive image from the generated manifest.
+ *
+ * The <source> order is the whole fallback strategy: browsers evaluate them
+ * top to bottom and use the first one whose media condition matches and whose
+ * `type` they can decode. Art-direction groups are emitted in ascending
+ * viewport order (each non-default group with a `max-width` media condition);
+ * within a group the formats are ordered JXL → AVIF → WebP. A browser without
+ * JPEG XL never requests the JXL file — it moves on to AVIF, then WebP for
+ * the same crop. The <img> repeats the default group's WebP ladder for
+ * browsers that ignore <source>.
+ *
+ * Default slot content is rendered on top of the image (used for live
+ * "what was downloaded" badges).
+ */
+import { FORMATS } from '../pipeline/types.ts';
+import { image, imageGroups } from '../lib/manifest.ts';
+
+interface Props {
+  /** Image id from ladder.config.ts */
+  id: string;
+  alt: string;
+  class?: string;
+  loading?: 'lazy' | 'eager';
+  fetchpriority?: 'high' | 'low' | 'auto';
+  decoding?: 'async' | 'sync' | 'auto';
+}
+
+const { id, alt, class: className, loading = 'lazy', fetchpriority, decoding = 'async' } = Astro.props;
+const entry = image(id);
+const groups = imageGroups(entry);
+const fallback = groups[groups.length - 1];
+// Same value the pipeline used for `sizes` (slotCap), rounded up to 2 decimals.
+const maxWidth = Math.ceil(fallback.plan.slotCap * 100 - 1e-9) / 100;
+---
+
+<div class="ladder-frame" data-ladder-image={entry.id} style={`--ladder-max-width: ${maxWidth}px`}>
+  <picture class:list={['ladder-picture', className]}>
+    {
+      groups.flatMap((group) =>
+        FORMATS.map((format) => (
+          <source
+            media={group.media ?? undefined}
+            type={group.formats[format].mime}
+            srcset={group.formats[format].srcset}
+            sizes={group.sizes}
+            data-art-direction={groups.length > 1 ? `${group.from}+` : undefined}
+          />
+        )),
+      )
+    }
+    <img
+      src={fallback.formats.webp.fallback}
+      srcset={fallback.formats.webp.srcset}
+      sizes={fallback.sizes}
+      width={fallback.intrinsic.width}
+      height={fallback.intrinsic.height}
+      alt={alt}
+      loading={loading}
+      decoding={decoding}
+      fetchpriority={fetchpriority}
+    />
+  </picture>
+  <slot />
+</div>

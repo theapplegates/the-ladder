@@ -1,0 +1,676 @@
+---
+import Base from '../layouts/Base.astro';
+import Picture from '../components/Picture.astro';
+import { manifest, image, formatBytes } from '../lib/manifest.ts';
+import { FORMATS, type Format, type ImageEntry } from '../pipeline/types.ts';
+
+const hero = image('hero');
+const portrait = image('portrait');
+const panorama = image('panorama');
+const square = image('square');
+const layout = manifest.layout;
+
+const SHORT: Record<Format, string> = { jxl: 'JXL', avif: 'AVIF', webp: 'WebP' };
+const otherImages = [portrait, panorama, square];
+
+const esc = (s: string) =>
+  s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+const num = (n: number) => String(Math.round(n * 100) / 100);
+
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+const ratio = (w: number, h: number) => {
+  const g = gcd(w, h);
+  return `${w / g} : ${h / g}`;
+};
+
+const abridge = (srcset: string) => {
+  const parts = srcset.split(', ');
+  return parts.length <= 2 ? srcset : `${parts[0]}, … ${parts[parts.length - 1]}`;
+};
+
+const kindLabel: Record<string, string> = {
+  image: 'image breakpoint',
+  gutter: 'site breakpoint',
+  viewport: 'range edge',
+};
+
+function slotLabel(entry: ImageEntry): string {
+  const parts: string[] = [];
+  if (entry.slot.maxHeight !== undefined) parts.push(`max-height ${entry.slot.maxHeight} px`);
+  if (entry.slot.maxWidth !== undefined) parts.push(`max-width ${entry.slot.maxWidth} px`);
+  return parts.length ? parts.join(' · ') : 'full container';
+}
+
+/* ---- hero plan, annotated for display -------------------------------- */
+
+const minVp = layout.minViewport;
+const maxVp = layout.maxViewport;
+const span = maxVp - minVp;
+
+const heroIntervals = hero.plan.intervals.map((it, i) => {
+  const prevCapped = i > 0 && hero.plan.intervals[i - 1].capped;
+  const state = it.capped ? 'capped' : 'fluid';
+  const text = it.capped
+    ? prevCapped
+      ? `capped · stays at ${it.cssWidth}`
+      : 'capped · reaches the slot cap'
+    : prevCapped
+      ? `fluid again · ${it.gutter} px gutter`
+      : `fluid · ${it.gutter} px gutter${it.gutter === 1 ? '' : 's'}`;
+  return { ...it, state, text };
+});
+
+const heroSegments = hero.plan.intervals.map((it) => ({
+  left: ((it.from - minVp) / span) * 100,
+  width: ((it.to - it.from) / span) * 100,
+  capped: it.capped,
+  title: `${num(it.from)}–${num(it.to)} px viewport → ${it.cssWidth}`,
+}));
+
+const scaleMarks = hero.plan.breakpoints.filter((bp) => bp.kind !== 'image');
+
+const heroImageBreakpoints = hero.plan.breakpoints.filter((bp) => bp.kind === 'image');
+
+/* ---- markup shown in the formats section ----------------------------- */
+
+const heroCap = Math.ceil(hero.plan.slotCap * 100 - 1e-9) / 100;
+const sizesHtml = esc(hero.sizes);
+
+const snippetLines = [
+  `<span class="tok-tag">&lt;picture</span> <span class="tok-attr">class</span>=<span class="tok-val">"ladder-picture"</span><span class="tok-tag">&gt;</span>`,
+  ...FORMATS.flatMap((format) => [
+    `  <span class="tok-tag">&lt;source</span> <span class="tok-attr">type</span>=<span class="tok-val">"${hero.formats[format].mime}"</span>`,
+    `          <span class="tok-attr">srcset</span>=<span class="tok-val">"${esc(abridge(hero.formats[format].srcset))}"</span>`,
+    `          <span class="tok-attr">sizes</span>=<span class="tok-val">"${sizesHtml}"</span><span class="tok-tag">&gt;</span>`,
+  ]),
+  `  <span class="tok-tag">&lt;img</span> <span class="tok-attr">src</span>=<span class="tok-val">"${esc(hero.formats.webp.fallback)}"</span>`,
+  `       <span class="tok-attr">srcset</span>=<span class="tok-val">"${esc(abridge(hero.formats.webp.srcset))}"</span>`,
+  `       <span class="tok-attr">sizes</span>=<span class="tok-val">"${sizesHtml}"</span>`,
+  `       <span class="tok-attr">width</span>=<span class="tok-val">"${hero.intrinsic.width}"</span> <span class="tok-attr">height</span>=<span class="tok-val">"${hero.intrinsic.height}"</span> <span class="tok-attr">alt</span>=<span class="tok-val">"…"</span><span class="tok-tag">&gt;</span>`,
+  `<span class="tok-tag">&lt;/picture&gt;</span>`,
+];
+const snippetHtml = snippetLines.join('\n');
+
+const fullMarkup = [
+  '<div class="ladder-frame" style="--ladder-max-width: ' + heroCap + 'px">',
+  '  <picture class="ladder-picture">',
+  ...FORMATS.map(
+    (f) =>
+      `    <source type="${hero.formats[f].mime}" srcset="${hero.formats[f].srcset}" sizes="${hero.sizes}">`,
+  ),
+  `    <img src="${hero.formats.webp.fallback}" srcset="${hero.formats.webp.srcset}" sizes="${hero.sizes}" width="${hero.intrinsic.width}" height="${hero.intrinsic.height}" alt="…" loading="eager" fetchpriority="high" decoding="async">`,
+  '  </picture>',
+  '</div>',
+].join('\n');
+
+/* ---- byte comparison groups ------------------------------------------ */
+
+/* Two widths a real browser on this page picks at 2×: the phone hero (912px,
+   chosen at 390–480px viewports) and the desktop hero (1800px, chosen once
+   the 900px slot cap is reached). */
+const byteGroups = [
+  { width: 912, label: 'phone · 2×' },
+  { width: 1800, label: 'desktop · 2×' },
+].map(({ width, label }) => {
+  const rows = FORMATS.map((format) => ({
+    format,
+    bytes: hero.formats[format].bytes[String(width)],
+  }));
+  const most = Math.max(...rows.map((r) => r.bytes));
+  return {
+    width,
+    label,
+    rows: rows.map((r) => ({ ...r, pct: Math.max(4, Math.round((r.bytes / most) * 100)) })),
+  };
+});
+
+const widthCount = Object.values(manifest.images).reduce((sum, entry) => sum + entry.widths.length, 0);
+const totalBytes = Object.values(manifest.stats.bytes).reduce((a, b) => a + b, 0);
+---
+
+<Base>
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="brand" href="#top" aria-label="Ladder, back to top">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="3" y="19" width="6" height="9" rx="1.6" fill="currentColor"></rect>
+          <rect x="13" y="11" width="6" height="17" rx="1.6" fill="currentColor"></rect>
+          <rect x="23" y="4" width="6" height="24" rx="1.6" fill="var(--accent)"></rect>
+        </svg>
+        <span class="brand-name">Ladder</span>
+        <span class="brand-tag">responsive images · Astro</span>
+      </a>
+      <nav class="nav" aria-label="Page sections">
+        <a href="#breakpoints">Breakpoints</a>
+        <a href="#formats">Formats</a>
+        <a href="#wild" data-optional>In the wild</a>
+        <a href="#use-it">Use it</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ================================================================ -->
+    <!-- HERO                                                             -->
+    <!-- ================================================================ -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">Responsive image pipeline for static Astro sites</p>
+            <h1>The browser gets the <em>smallest image</em> it can read.</h1>
+            <p class="lede">
+              Ladder measures each source image, derives its responsive breakpoints from the image
+              itself, and encodes only those widths — as JXL, AVIF and WebP. One <code>&lt;picture&gt;</code>
+              offers JXL first, falls back to AVIF, and lands on WebP: whatever the browser can decode, at
+              the width the layout actually asks for.
+            </p>
+            <div class="chain" aria-label="Format preference order">
+              <span class="tag" data-format="jxl">JXL</span>
+              <span class="arrow" aria-hidden="true">→</span>
+              <span class="tag" data-format="avif">AVIF</span>
+              <span class="arrow" aria-hidden="true">→</span>
+              <span class="tag" data-format="webp">WebP</span>
+              <span class="chain-note">first decodable format wins</span>
+            </div>
+          </div>
+
+          <aside class="inspector" aria-label="What this browser is downloading right now">
+            <div class="inspector-head">
+              <span class="inspector-title">Your browser, right now</span>
+              <span class="pulse" aria-hidden="true"></span>
+            </div>
+            <dl class="inspector-rows">
+              <div class="irow">
+                <dt>Viewport</dt>
+                <dd data-live="viewport">measuring…</dd>
+              </div>
+              <div class="irow">
+                <dt>Pixel ratio</dt>
+                <dd data-live="dpr">measuring…</dd>
+              </div>
+              <div class="irow">
+                <dt>Decodes</dt>
+                <dd>
+                  <span class="support">
+                    <span data-support="jxl" data-format="jxl">JXL <b>…</b></span>
+                    <span data-support="avif" data-format="avif">AVIF <b>…</b></span>
+                    <span data-support="webp" data-format="webp">WebP <b>…</b></span>
+                  </span>
+                </dd>
+              </div>
+              <div class="irow">
+                <dt>Hero fetched</dt>
+                <dd>
+                  <span class="tag" data-picked-format>…</span>
+                  <span data-live="picked-meta">…</span>
+                </dd>
+              </div>
+              <div class="irow irow-last">
+                <dt>Vs. WebP here</dt>
+                <dd data-live="saving" data-state="none">…</dd>
+              </div>
+            </dl>
+            <div class="inspector-chain" aria-hidden="true">
+              <span class="step" data-chain-step="jxl">JXL</span>
+              <span class="step-arrow">→</span>
+              <span class="step" data-chain-step="avif">AVIF</span>
+              <span class="step-arrow">→</span>
+              <span class="step" data-chain-step="webp">WebP</span>
+            </div>
+            <p class="inspector-note">
+              The chain is evaluated by the browser before a request is made: an unsupported format
+              is skipped, not downloaded. Resize the window or change zoom to watch the pick change.
+            </p>
+          </aside>
+        </div>
+
+        <figure class="hero-figure shot" style={`--hero-cap: ${hero.plan.slotCap}px`}>
+          <Picture
+            id="hero"
+            alt="Snow-dusted alpine peaks rising above a sea of clouds at sunset"
+            loading="eager"
+            fetchpriority="high"
+          >
+            <span class="pick overlay-pick" data-ladder-pick="hero">reading currentSrc…</span>
+          </Picture>
+          <figcaption class="shot-meta">
+            <span>Above the clouds · 2400 × 1600 · {hero.widths.length} widths from 288 to 1800 px, capped at 900 px</span>
+            <span class="meta-right">The badge is live: resize this window and it reports the file this browser actually fetched.</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 01 — BREAKPOINTS                                                 -->
+    <!-- ================================================================ -->
+    <section class="section" id="breakpoints">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">01 — Breakpoints</p>
+          <h2>Every image draws its <em>own</em> breakpoints.</h2>
+          <p class="lede">
+            No 320 / 640 / 960 / 1280 presets. Ladder reads the intrinsic pixel size of each image,
+            works out the widest it can ever be rendered by the layout, and solves for the viewport
+            where it stops growing. That viewport becomes a breakpoint for this image only.
+          </p>
+        </header>
+
+        <article class="plan" aria-label="Breakpoint plan for hero.jpg">
+          <header class="plan-head">
+            <span class="plan-title">hero.jpg</span>
+            <span class="chip"><b>{hero.intrinsic.width} × {hero.intrinsic.height}</b> px</span>
+            <span class="chip">ratio <b>{ratio(hero.intrinsic.width, hero.intrinsic.height)}</b></span>
+            <span class="chip">slot <b>{slotLabel(hero)}</b></span>
+            <span class="chip">cap <b>{num(hero.plan.slotCap)} px</b></span>
+          </header>
+
+          <div class="plan-body">
+            <div>
+              <div class="plan-subhead">
+                <h3>Breakpoints along the viewport axis</h3>
+                <span class="plan-hint">{layout.minViewport} → {layout.maxViewport} CSS px</span>
+              </div>
+              <div class="chips">
+                {
+                  hero.plan.breakpoints.map((bp) => (
+                    <span class="bchip" data-kind={bp.kind}>
+                      <b>{num(bp.viewport)}</b> {kindLabel[bp.kind]}
+                    </span>
+                  ))
+                }
+              </div>
+
+              <div class="strip">
+                <div class="strip-track" role="img" aria-label="Rendered width across the viewport range: fluid up to the slot cap, with two dips caused by gutter changes">
+                  {
+                    heroSegments.map((seg) => (
+                      <span
+                        class:list={['seg', seg.capped ? 'seg-capped' : 'seg-fluid']}
+                        style={`left:${seg.left}%; width:${seg.width}%`}
+                        title={seg.title}
+                      />
+                    ))
+                  }
+                </div>
+                <div class="strip-scale" aria-hidden="true">
+                  {
+                    scaleMarks.map((bp) => (
+                      <span style={`left:${((bp.viewport - minVp) / span) * 100}%`}>{num(bp.viewport)}</span>
+                    ))
+                  }
+                </div>
+                <div class="strip-legend">
+                  <span class="legend-key"><i class="swatch fluid"></i> fluid: 100vw − gutters</span>
+                  <span class="legend-key"><i class="swatch capped"></i> capped by the slot</span>
+                  <span class="legend-key"><i class="swatch image-bp"></i> image breakpoint ({heroImageBreakpoints.map((b) => num(b.viewport)).join(' & ')} px)</span>
+                  <span class="legend-key"><i class="swatch site-bp"></i> site breakpoint (gutter change)</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="plan-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Viewport</th>
+                    <th scope="col">Rendered CSS width</th>
+                    <th scope="col">Why</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {
+                    heroIntervals.map((it) => (
+                      <tr>
+                        <td class="num">{num(it.from)}–{num(it.to)} px</td>
+                        <td>{it.cssWidth}</td>
+                        <td><span class="state" data-state={it.state}>{it.text}</span></td>
+                      </tr>
+                    ))
+                  }
+                </tbody>
+              </table>
+            </div>
+
+            <div class="plan-grid">
+              <div>
+                <div class="plan-subhead">
+                  <h3>Widths passed to the encoders</h3>
+                  <span class="plan-hint">× {layout.densities.map((d) => `${d}`).join(', ')} DPR → merge within {(layout.tolerance * 100).toFixed(0)}%</span>
+                </div>
+                <div class="widths">
+                  {hero.widths.map((w) => <span class="wchip">{w}</span>)}
+                </div>
+                <p class="widths-note">
+                  Each width is a boundary width × a pixel ratio, rounded up and capped at
+                  {` ${hero.intrinsic.width} px`} so the source is never upscaled. Near-duplicates collapse
+                  into the larger width, so the browser never under-serves.
+                </p>
+              </div>
+              <div>
+                <div class="plan-subhead">
+                  <h3>sizes attribute</h3>
+                  <span class="plan-hint">the same intervals, written as a media list</span>
+                </div>
+                <pre class="code wrap"><code>{hero.sizes}</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <footer class="plan-foot">
+            <span><strong>{hero.widths.length} widths × 3 formats = {hero.widths.length * 3} files</strong></span>
+            <span>content-hashed URLs · cached · re-encoded only when the source or a setting changes</span>
+          </footer>
+        </article>
+
+        <div class="mini-plans">
+          {
+            otherImages.map((entry) => {
+              const imageBps = entry.plan.breakpoints.filter((bp) => bp.kind === 'image');
+              return (
+                <article class="mini-plan" aria-label={`Breakpoint plan for ${entry.id}.jpg`}>
+                  <h3>
+                    {entry.id}.jpg <span>{entry.intrinsic.width} × {entry.intrinsic.height}</span>
+                  </h3>
+                  <dl class="mini-facts">
+                    <div><dt>aspect</dt><dd>{ratio(entry.intrinsic.width, entry.intrinsic.height)}</dd></div>
+                    <div><dt>slot cap</dt><dd>{num(entry.plan.slotCap)} px</dd></div>
+                    <div>
+                      <dt>image breakpoints</dt>
+                      <dd class={imageBps.length ? 'hot' : ''}>
+                        {imageBps.length ? imageBps.map((bp) => `${num(bp.viewport)} px`).join(', ') : 'none — capped everywhere'}
+                      </dd>
+                    </div>
+                    <div><dt>derived widths</dt><dd>{entry.widths.length}</dd></div>
+                  </dl>
+                  <div class="widths">
+                    {entry.widths.map((w) => <span class="wchip">{w}</span>)}
+                  </div>
+                  <pre class="code"><code>{entry.sizes}</code></pre>
+                </article>
+              );
+            })
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 02 — FORMAT ORDER                                                -->
+    <!-- ================================================================ -->
+    <section class="section" id="formats">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">02 — Format order</p>
+          <h2>JXL first. AVIF next. <em>WebP last.</em></h2>
+          <p class="lede">
+            One <code>&lt;picture&gt;</code> carries all three ladders. The order of the
+            <code>&lt;source&gt;</code> elements is the whole strategy: the browser walks them top to
+            bottom and fetches the first <code>type</code> it can decode. Nothing unsupported is ever
+            downloaded.
+          </p>
+        </header>
+
+        <div class="format-grid">
+          <div class="format-stack">
+            <ol class="format-list" style="list-style:none; padding:0; margin:0">
+              <li class="format-item">
+                <span class="tag" data-format="jxl">JXL</span>
+                <h3>JPEG XL — offered first</h3>
+                <p>
+                  A browser that reports <code>image/jxl</code> as decodable takes this source. It gets
+                  the same derived widths as every other format, encoded by libjxl compiled to WebAssembly.
+                </p>
+              </li>
+              <li class="format-item">
+                <span class="tag" data-format="avif">AVIF</span>
+                <h3>AVIF — the usual winner today</h3>
+                <p>
+                  Browsers that skip JXL but can decode AVIF fetch this source instead. The JXL file is
+                  never requested, so preferring JXL costs them nothing.
+                </p>
+              </li>
+              <li class="format-item">
+                <span class="tag" data-format="webp">WebP</span>
+                <h3>WebP — the safety net</h3>
+                <p>
+                  WebP is the last <code>&lt;source&gt;</code> and also the <code>&lt;img&gt;</code>'s own
+                  <code>srcset</code>, so every browser is covered without a JPEG fallback.
+                </p>
+              </li>
+            </ol>
+
+            <div>
+              <pre class="code wrap"><code><span class="code-label">Markup emitted for the hero (srcsets abridged)</span>{snippetHtml}</code></pre>
+              <details class="full-markup">
+                <summary>Show the full markup the component generates</summary>
+                <pre class="full-code"><code>{fullMarkup}</code></pre>
+              </details>
+            </div>
+          </div>
+
+          <aside class="bytes-card" aria-label="Encoded size of the hero in each format">
+            <div class="bytes-head">
+              <h3>What each format weighs</h3>
+              <span>hero.jpg · measured from this build</span>
+            </div>
+            {
+              byteGroups.map((group) => (
+                <div class="bytes-group">
+                  <div class="bytes-title">
+                    <span>{group.width} px wide</span>
+                    <b>{group.label}</b>
+                  </div>
+                  {group.rows.map((row) => (
+                    <div class="bar-row" data-format={row.format}>
+                      <span class="tag" data-format={row.format}>{SHORT[row.format]}</span>
+                      <span class="bar-track"><span class="bar-fill" style={`width:${row.pct}%`} /></span>
+                      <span class="bar-value">{formatBytes(row.bytes)}</span>
+                    </div>
+                  ))}
+                </div>
+              ))
+            }
+            <p class="bytes-note">
+              Bars are relative to the largest format in each pair. Sizes come from the manifest, so
+              they change whenever the encoders' quality or effort settings change — and every
+              format is generated from the identical source pixels at the identical width.
+            </p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 03 — IN THE WILD                                                 -->
+    <!-- ================================================================ -->
+    <section class="section band" id="wild">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">03 — In the wild</p>
+          <h2>Same page. Same grid. <em>Different ladders.</em></h2>
+          <p class="lede">
+            A slot is just how the layout displays an image: a height cap, a width cap, or the full
+            container. Change the slot or the image's shape and the breakpoints move with it. The
+            badges below read each image's <code>currentSrc</code> live.
+          </p>
+        </header>
+
+        <div class="split" style={`--portrait-cap: ${portrait.plan.slotCap}px`}>
+          <figure class="shot">
+            <Picture
+              id="portrait"
+              alt="Two people rowing a wooden boat across a clear turquoise mountain lake beneath pale cliffs"
+            >
+              <span class="pick overlay-pick" data-ladder-pick="portrait">reading currentSrc…</span>
+            </Picture>
+            <figcaption class="shot-meta">
+              <span>Lake Braies · 1200 × 1800</span>
+              <span>{portrait.widths.length} widths · 288 → 960 px</span>
+            </figcaption>
+          </figure>
+
+          <div class="split-copy">
+            <p class="eyebrow plain">2 : 3 portrait · slot max-height 720 px</p>
+            <h3>Capped at 480 px from a 512 px viewport.</h3>
+            <p>
+              The portrait's 2 : 3 shape turns a 720 px height cap into a 480 px width cap. It reaches
+              that width when the content column does — at a 512 px viewport — and never grows after
+              that. That viewport is its own breakpoint.
+            </p>
+            <p>
+              Six widths cover the whole range. On a desktop screen the browser chooses between the
+              480, 720 and 960 px encodings depending on its pixel ratio: 1× takes 480, 1.5× takes 720,
+              2× takes 960. Smaller screens fill in the fluid range below the cap.
+            </p>
+          </div>
+        </div>
+
+        <figure class="shot pano-figure">
+          <Picture
+            id="panorama"
+            alt="Sunrise over a calm turquoise sea washing onto a sandy beach"
+          >
+            <span class="pick overlay-pick" data-ladder-pick="panorama">reading currentSrc…</span>
+          </Picture>
+          <figcaption class="shot-meta">
+            <span>12 : 5 panorama · slot max-width 1120 px · image breakpoint at 1184 px · {panorama.widths.length} widths, 288 → 2240 px</span>
+            <span class="meta-right">Capped at the full container width from 1184 px upward</span>
+          </figcaption>
+        </figure>
+
+        <figure class="shot pano-figure">
+          <Picture
+            id="coast"
+            alt="Waves washing over a rocky coastline at dusk"
+          >
+            <span class="pick overlay-pick" data-ladder-pick="coast">reading currentSrc…</span>
+          </Picture>
+          <figcaption class="shot-meta">
+            <span>Art direction · 1 : 1 crop + 280 px card below 768 px · 4 : 3 half column from 768 px · 16 : 9 full width from 1024 px</span>
+            <span class="meta-right">One &lt;picture&gt;, three media-scoped crops</span>
+          </figcaption>
+        </figure>
+
+        <div class="note" style={`--square-cap: ${square.plan.slotCap}px`}>
+          <div class="note-thumb shot">
+            <Picture
+              id="square"
+              alt="A path winding through tall, sunlit trees in a green forest"
+            />
+          </div>
+          <div class="note-copy">
+            <p class="eyebrow plain">1 : 1 thumbnail · 160 px box</p>
+            <h3>Some images barely need a ladder.</h3>
+            <p>
+              A 160 px thumbnail is narrower than the column at every viewport, so it has no image
+              breakpoint — it is capped everywhere. Three widths
+              (<span class="mono">{square.widths.join(', ')}</span>) cover 1×, 1.5× and 2× screens,{' '}
+              <code>sizes</code> is simply <code>{square.sizes}</code>, and that is the whole ladder: nine files.
+            </p>
+            <div class="widths">
+              {square.widths.map((w) => <span class="wchip">{w}</span>)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 04 — USE IT                                                      -->
+    <!-- ================================================================ -->
+    <section class="section" id="use-it">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">04 — Use it</p>
+          <h2>Three steps to a <em>lighter page.</em></h2>
+          <p class="lede">
+            The pipeline is a small library, a CLI, and an Astro integration. The integration runs
+            before Astro compiles, writes content-hashed variants into <code>public/images</code>,
+            and emits the manifest the component imports.
+          </p>
+        </header>
+
+        <div class="steps">
+          <article class="step-card">
+            <span class="step-num">1</span>
+            <h3>Describe the image and its slot</h3>
+            <p>
+              Add an entry to <code>ladder.config.ts</code>: the file and how the layout displays it.
+              Height cap, width cap, or nothing for the full container.
+            </p>
+            <pre class="code"><code>{`{ id: 'hero', file: 'hero.jpg',
+  slot: { maxHeight: 600 } }`}</code></pre>
+          </article>
+
+          <article class="step-card">
+            <span class="step-num">2</span>
+            <h3>Render it with one component</h3>
+            <p>
+              <code>astro dev</code> and <code>astro build</code> trigger the pipeline automatically.
+              Unchanged images are served from the cache; changed ones get fresh hashed URLs.
+            </p>
+            <pre class="code"><code>{`<Picture id="hero" alt="…"
+  loading="eager" fetchpriority="high" />`}</code></pre>
+          </article>
+
+          <article class="step-card">
+            <span class="step-num">3</span>
+            <h3>Or pass dimensions by hand</h3>
+            <p>
+              Ask the CLI for an image's derived widths, or hand it the exact dimensions to encode.
+              It returns JXL, AVIF and WebP for every width, clamping anything wider than the source.
+            </p>
+            <pre class="code"><code>{`node src/pipeline/cli.ts widths \\
+  images/hero.jpg --max-height 600
+
+node src/pipeline/cli.ts encode \\
+  images/hero.jpg --widths 480,960,1440`}</code></pre>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div>
+          <div class="footer-brand">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <rect x="3" y="19" width="6" height="9" rx="1.6" fill="currentColor"></rect>
+              <rect x="13" y="11" width="6" height="17" rx="1.6" fill="currentColor"></rect>
+              <rect x="23" y="4" width="6" height="24" rx="1.6" fill="var(--jxl-bright)"></rect>
+            </svg>
+            <span class="brand-name">Ladder</span>
+          </div>
+          <p class="footer-tagline">Best format first. <em>Real widths only.</em> No image CDN, no upload step.</p>
+        </div>
+        <div class="footer-facts">
+          <div>
+            <strong>Formats</strong> · <span class="tag" data-format="jxl">JXL</span> →
+            <span class="tag" data-format="avif">AVIF</span> →
+            <span class="tag" data-format="webp">WebP</span>, each at the same derived widths
+          </div>
+          <div>
+            <strong>This build</strong> · {manifest.stats.images} images → {widthCount} widths →
+            {manifest.stats.variants} files · {formatBytes(totalBytes)} across all formats
+          </div>
+          <div>
+            <strong>Stack</strong> · Astro static build · sharp (libvips) · libjxl compiled to WebAssembly
+          </div>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>
+          Demo photographs from Unsplash — IDs 1506905925346-21bda4d32df4, 1501785888041-af3ef285b470,
+          1507525428034-b723cf961d3e, 1441974231531-c6227db76b6e — re-encoded by this pipeline.
+        </span>
+        <span>Serve <code>.jxl</code> as <code>image/jxl</code> and <code>.avif</code> as <code>image/avif</code> on hosts that map types by extension.</span>
+      </div>
+    </div>
+  </footer>
+</Base>
+
+<script src="../scripts/inspector.ts"></script>

@@ -1,0 +1,36 @@
+---
+import '../styles/global.css';
+import { manifest } from '../lib/manifest.ts';
+import { layoutCss } from '../pipeline/breakpoints.ts';
+
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const {
+  title = 'Ladder — responsive images that pull their own weight',
+  description = 'A static-site image pipeline for Astro: breakpoints derived from each image, encoded as JXL, AVIF and WebP, served smallest-format-first.',
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <meta name="generator" content={Astro.generator} />
+    <meta name="theme-color" content="#f4f0e8" />
+    <title>{title}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!--
+      The layout contract (gutters + container width) emitted straight from ladder.config.ts.
+      The same numbers produced every `sizes` attribute and every encoded width.
+    -->
+    <style is:inline set:html={layoutCss(manifest.layout)}></style>
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

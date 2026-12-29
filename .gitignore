@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+
+# Written by the pipeline on every `astro dev` / `astro build` / `npm run images`.
+public/images/
+src/generated/
